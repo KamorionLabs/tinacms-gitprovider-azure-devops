@@ -185,6 +185,23 @@ npm run build        # ESM, CJS and type declarations
 `npm run test:integration` runs against a real repository when `ADO_ORG` (or `ADO_ORG_URL`),
 `ADO_PROJECT`, `ADO_REPO`, `ADO_BRANCH` and `ADO_PAT` (or `ADO_TOKEN`) are set. It writes and
 deletes files under `ADO_ROOT`, by default `tinacms-gitprovider-it/<run id>`.
+Locally, an Entra token from the Azure CLI is enough:
+`ADO_TOKEN=$(az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query accessToken -o tsv)`.
+
+In CI, the `integration` job runs on `main` with no secret: GitHub OIDC gives an Entra token to an
+app registration whose federated credential trusts `refs/heads/main` of this repository. To set
+it up for your own fork:
+
+1. Create the app registration, its service principal and a federated credential
+   (issuer `https://token.actions.githubusercontent.com`, subject
+   `repo:<owner>/<repo>:ref:refs/heads/main`, audience `api://AzureADTokenExchange`). It needs
+   no Microsoft Graph permission.
+2. Prepare the Azure DevOps organization, as an organization owner:
+   `scripts/setup-ado-test-repo.sh <org> <project> <repo> <service-principal-object-id>`. It
+   creates the project and the repository with a `main` branch, and adds the service principal
+   with Basic access as project Contributor.
+3. Set the repository variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `ADO_ORG`, `ADO_PROJECT`,
+   `ADO_REPO` and `ADO_BRANCH`. The job is skipped while `AZURE_CLIENT_ID` is empty.
 
 ## License
 

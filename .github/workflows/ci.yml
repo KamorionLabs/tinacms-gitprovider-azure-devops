@@ -27,15 +27,19 @@ jobs:
       - run: npm test
 
   integration:
-    # Runs against a real repository when the secrets are configured.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ADO_ORG != ''
+    # Against a real Azure Repos repository, with an Entra token obtained through GitHub OIDC:
+    # no secret. Runs on main only (the federated credential trusts refs/heads/main).
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AZURE_CLIENT_ID != ''
+    needs: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     env:
       ADO_ORG: ${{ vars.ADO_ORG }}
       ADO_PROJECT: ${{ vars.ADO_PROJECT }}
       ADO_REPO: ${{ vars.ADO_REPO }}
       ADO_BRANCH: ${{ vars.ADO_BRANCH }}
-      ADO_PAT: ${{ secrets.ADO_PAT }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -43,6 +47,16 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Azure DevOps token
+        run: |
+          token=$(az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query accessToken -o tsv)
+          echo "::add-mask::$token"
+          echo "ADO_TOKEN=$token" >> "$GITHUB_ENV"
       - run: npm run test:integration
 
   publish:
