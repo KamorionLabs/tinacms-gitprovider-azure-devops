@@ -1,6 +1,6 @@
 {
   "name": "tinacms-gitprovider-azure-devops",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "TinaCMS Git provider that commits content edits to Azure Repos (Azure DevOps Services and Server)",
   "license": "Apache-2.0",
   "type": "module",
