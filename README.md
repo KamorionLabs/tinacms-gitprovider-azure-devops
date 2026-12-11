@@ -69,6 +69,25 @@ commits.
 | `maxRetryAfterMs` | `30000` | cap on a `Retry-After` wait |
 | `fetch` | `globalThis.fetch` | for tests or a proxy-aware `fetch` |
 | `logger` | none | `{ debug, info, warn, error }`, each `(message, data)` |
+| `onPush` | none | `({ op, path, oldCommitId, commitId }) => void`, after each push. An error it throws is logged, never fails the save |
+
+## Beyond the GitProvider interface
+
+TinaCMS only calls `onPut` and `onDelete`. A backend that needs more of the branch, for example to
+rebuild its index from the repository or to store images next to the content, can use:
+
+| Method | |
+|---|---|
+| `getHead()` | commit id of the head of the branch |
+| `listFiles({ path?, commitId? })` | files under `path` (relative to `rootPath`, default all) at `commitId` (default the head): `[{ path, objectId }]`, paths relative to `rootPath` |
+| `readBlob(objectId)` | bytes of a blob listed by `listFiles` |
+| `readFile(key, { commitId? })` | bytes of `key`, or `undefined` when absent |
+| `putFile(key, content)` | commits a string or a `Uint8Array` (an image), with the same rules as `onPut`: author, retries, no commit when unchanged |
+| `deleteFile(key)` | same as `onDelete` |
+
+`onPush` tells the backend which head each of its commits replaced. When `oldCommitId` is the
+commit the index was built from, the index is still in step with the branch after the save; when
+it is not, someone else committed in between and the index should be rebuilt.
 
 ## How a save works
 
@@ -170,8 +189,9 @@ manager.
 ## Limits
 
 - One file per commit: the `GitProvider` interface is per file.
-- No media: self-hosted TinaCMS stores media through a media store, not the Git provider. Use an
-  S3 media store, or commit images to the repository by other means.
+- No media store: self-hosted TinaCMS stores media through a media store, not the Git provider.
+  To keep images in the repository, write a media store whose backend calls `putFile`,
+  `deleteFile` and `listFiles`.
 - No Git LFS, no pull-request mode yet. The branch must exist: the provider does not create it.
 
 ## Development

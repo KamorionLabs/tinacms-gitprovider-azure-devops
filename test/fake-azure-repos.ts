@@ -91,7 +91,8 @@ export class FakeAzureRepos {
 
     const route = url.pathname.slice(this.basePath.length)
     if (req.method === 'GET' && route === '/refs') return this.getRefs(url)
-    if (req.method === 'GET' && route === '/items') return this.getItem(url)
+    if (req.method === 'GET' && route === '/items') return url.searchParams.has('scopePath') ? this.listItems(url) : this.getItem(url)
+    if (req.method === 'GET' && route.startsWith('/blobs/')) return this.getBlob(route.slice('/blobs/'.length))
     if (req.method === 'POST' && route === '/pushes') return this.push(body)
     return json(404, { message: `no route ${req.method} ${route}` })
   }
@@ -112,6 +113,37 @@ export class FakeAzureRepos {
       return json(200, { objectId: 'f'.repeat(40), gitObjectType: 'tree', isFolder: true, path })
     }
     return json(404, { typeKey: 'GitItemNotFoundException', message: `TF401174: The item '${path}' could not be found` })
+  }
+
+  /** Recursive listing: the scope folder, its subfolders and its files, as Azure DevOps answers. */
+  private listItems (url: URL): Response {
+    const scope = (url.searchParams.get('scopePath') as string).replace(/\/+$/, '') || '/'
+    const commit = this.commits.get(url.searchParams.get('versionDescriptor.version') as string)
+    if (commit === undefined) return json(404, { typeKey: 'GitUnresolvableToCommitException', message: 'TF401175: commit not found' })
+    const prefix = scope === '/' ? '/' : scope + '/'
+    const files = [...commit.tree].filter(([p]) => p.startsWith(prefix))
+    if (files.length === 0 && scope !== '/') {
+      return json(404, { typeKey: 'GitItemNotFoundException', message: `TF401174: The item '${scope}' could not be found` })
+    }
+    const folders = new Set<string>([scope])
+    for (const [p] of files) {
+      const parts = p.split('/')
+      for (let i = 2; i < parts.length; i++) folders.add(parts.slice(0, i).join('/'))
+    }
+    const value = [
+      ...[...folders].map(path => ({ objectId: 'f'.repeat(40), gitObjectType: 'tree', isFolder: true, path })),
+      ...files.map(([path, content]) => ({ objectId: blobId(content), gitObjectType: 'blob', path }))
+    ]
+    return json(200, { count: value.length, value })
+  }
+
+  private getBlob (id: string): Response {
+    for (const commit of this.commits.values()) {
+      for (const content of commit.tree.values()) {
+        if (blobId(content) === id) return new Response(new Uint8Array(content), { status: 200, headers: { 'content-type': 'application/octet-stream' } })
+      }
+    }
+    return json(404, { typeKey: 'GitObjectNotFoundException', message: `TF401029: blob ${id} not found` })
   }
 
   private push (body: any): Response {

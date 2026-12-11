@@ -64,12 +64,32 @@ export interface AzureDevOpsProviderOptions {
   maxRetryAfterMs?: number
   fetch?: typeof globalThis.fetch
   logger?: Logger
+  /** Called after each successful push, e.g. to keep an index in step with the branch. */
+  onPush?: (push: PushInfo) => void | Promise<void>
 }
 
 interface Response<T> { status: number, data: T }
 
 interface GitRef { name: string, objectId: string }
-interface GitItem { objectId: string, gitObjectType?: string, isFolder?: boolean }
+interface GitItem { objectId: string, gitObjectType?: string, isFolder?: boolean, path?: string }
+
+/** A commit pushed by the provider. */
+export interface PushInfo {
+  op: CommitOperation
+  /** Repository path, with a leading slash. */
+  path: string
+  /** Head of the branch the commit was pushed on. */
+  oldCommitId: string
+  commitId: string
+}
+
+/** A file of the branch, as `listFiles` returns it. */
+export interface RepositoryFile {
+  /** Path relative to `rootPath`, without a leading slash. */
+  path: string
+  /** Git blob id. */
+  objectId: string
+}
 
 const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -112,6 +132,7 @@ export class AzureDevOpsProvider implements GitProvider {
   private readonly maxRetryAfterMs: number
   private readonly fetchImpl: typeof globalThis.fetch
   private readonly logger: Logger
+  private readonly onPush?: AzureDevOpsProviderOptions['onPush']
   /** Serializes operations of this instance, so it never races against itself. */
   private queue: Promise<unknown> = Promise.resolve()
 
@@ -155,6 +176,7 @@ export class AzureDevOpsProvider implements GitProvider {
     this.maxRetryAfterMs = options.maxRetryAfterMs ?? 30000
     this.fetchImpl = options.fetch ?? globalThis.fetch
     this.logger = options.logger ?? {}
+    this.onPush = options.onPush
     if (typeof this.fetchImpl !== 'function') throw new TypeError('No fetch implementation available')
   }
 
@@ -176,6 +198,63 @@ export class AzureDevOpsProvider implements GitProvider {
     await this.serialize(() => this.commit(key, path, undefined))
   }
 
+  /** Commits `content`, text or bytes (an image), at `key`. Same commit rules as `onPut`. */
+  async putFile (key: string, content: string | Uint8Array): Promise<void> {
+    if (typeof content !== 'string' && !(content instanceof Uint8Array)) throw new TypeError('content must be a string or a Uint8Array')
+    const path = this.pathFor(key)
+    await this.serialize(() => this.commit(key, path, content))
+  }
+
+  /** Deletes `key` in one commit; throws `FileNotFoundError` when absent. */
+  async deleteFile (key: string): Promise<void> {
+    await this.onDelete(key)
+  }
+
+  /** Commit id of the head of the branch. */
+  async getHead (): Promise<string> {
+    return await this.head(await this.token())
+  }
+
+  /**
+   * Files of the branch under `path` (relative to `rootPath`, default all), at `commitId`
+   * (default the head). Paths are relative to `rootPath`.
+   */
+  async listFiles (options: { path?: string, commitId?: string } = {}): Promise<RepositoryFile[]> {
+    const token = await this.token()
+    const commitId = options.commitId ?? await this.head(token)
+    const segments = [...this.root, ...normalizePath(options.path ?? '', 'path')]
+    const query = new URLSearchParams({
+      scopePath: '/' + segments.join('/'),
+      recursionLevel: 'Full',
+      'versionDescriptor.versionType': 'commit',
+      'versionDescriptor.version': commitId,
+      $format: 'json'
+    })
+    const res = await this.request<{ value?: GitItem[] }>('GET', 'items', `${this.baseUrl}/items?${query.toString()}`, token, undefined, true)
+    if (res.status === 404) return []
+    const prefix = this.root.length > 0 ? '/' + this.root.join('/') + '/' : '/'
+    return (res.data.value ?? [])
+      .filter(item => item.isFolder !== true && (item.gitObjectType === undefined || item.gitObjectType === 'blob') && item.path?.startsWith(prefix) === true)
+      .map(item => ({ path: (item.path as string).slice(prefix.length), objectId: item.objectId }))
+  }
+
+  /** Content of a blob, by the `objectId` of `listFiles`. */
+  async readBlob (objectId: string): Promise<Uint8Array> {
+    if (!/^[0-9a-f]{40}$/.test(objectId)) throw new TypeError(`Invalid blob id: ${objectId}`)
+    const token = await this.token()
+    const res = await this.request<Uint8Array>('GET', 'blobs', `${this.baseUrl}/blobs/${objectId}?$format=octetstream`, token, undefined, false, true)
+    return res.data
+  }
+
+  /** Content of `key` at `commitId` (default the head), or undefined when absent. */
+  async readFile (key: string, options: { commitId?: string } = {}): Promise<Uint8Array | undefined> {
+    const path = this.pathFor(key)
+    const token = await this.token()
+    const commitId = options.commitId ?? await this.head(token)
+    const blob = await this.item(path, commitId, token)
+    return blob === undefined ? undefined : await this.readBlob(blob)
+  }
+
   private serialize<T> (fn: () => Promise<T>): Promise<T> {
     const run = this.queue.then(fn, fn)
     this.queue = run.catch(() => undefined)
@@ -183,10 +262,10 @@ export class AzureDevOpsProvider implements GitProvider {
   }
 
   /** One commit changing `path` to `value` (or deleting it when `value` is undefined). */
-  private async commit (key: string, path: string, value: string | undefined): Promise<void> {
+  private async commit (key: string, path: string, value: string | Uint8Array | undefined): Promise<void> {
     const context = getCommitContext()
     const newBlob = value === undefined ? undefined : gitBlobId(value)
-    const content = value === undefined ? undefined : Buffer.from(value, 'utf8').toString('base64')
+    const content = value === undefined ? undefined : (typeof value === 'string' ? Buffer.from(value, 'utf8') : Buffer.from(value.buffer, value.byteOffset, value.byteLength)).toString('base64')
     let lastConflict: AzureDevOpsError | undefined
 
     for (let attempt = 0; attempt <= this.maxConflictRetries; attempt++) {
@@ -216,9 +295,15 @@ export class AzureDevOpsProvider implements GitProvider {
           refUpdates: [{ name: `refs/heads/${this.branch}`, oldObjectId: headId }],
           commits: [commit]
         })
-        this.logger.info?.('pushed', {
-          path, op, pushId: res.data?.pushId, commitId: res.data?.commits?.[0]?.commitId, attempt
-        })
+        const commitId: string | undefined = res.data?.commits?.[0]?.commitId ?? res.data?.refUpdates?.[0]?.newObjectId
+        this.logger.info?.('pushed', { path, op, pushId: res.data?.pushId, commitId, attempt })
+        if (commitId !== undefined && this.onPush !== undefined) {
+          try {
+            await this.onPush({ op, path, oldCommitId: headId, commitId })
+          } catch (err) {
+            this.logger.warn?.('onPush failed', { path, error: (err as Error)?.message })
+          }
+        }
         return
       } catch (err) {
         if (err instanceof AzureDevOpsError && isStale(err)) {
@@ -286,12 +371,12 @@ export class AzureDevOpsProvider implements GitProvider {
   }
 
   private async request<T> (
-    method: 'GET' | 'POST', operation: string, url: string, token: string, body?: unknown, allow404 = false
+    method: 'GET' | 'POST', operation: string, url: string, token: string, body?: unknown, allow404 = false, binary = false
   ): Promise<Response<T>> {
     const op = `${method} ${operation}`
     const fullUrl = `${url}${url.includes('?') ? '&' : '?'}api-version=${encodeURIComponent(this.apiVersion)}`
     const headers: Record<string, string> = {
-      Accept: 'application/json',
+      Accept: binary ? 'application/octet-stream' : 'application/json',
       Authorization: this.auth.type === 'pat'
         ? `Basic ${Buffer.from(`:${token}`).toString('base64')}`
         : `Bearer ${token}`
@@ -326,6 +411,9 @@ export class AzureDevOpsProvider implements GitProvider {
         })
       }
 
+      if (res.ok && binary) {
+        return { status: res.status, data: new Uint8Array(await res.arrayBuffer()) as T }
+      }
       if (res.ok) {
         const data = (type.includes('json') ? await res.json() : undefined) as T
         return { status: res.status, data }

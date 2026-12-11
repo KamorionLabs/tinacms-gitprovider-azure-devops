@@ -40,4 +40,37 @@ describe('Azure Repos integration', { skip: !configured && 'ADO_* variables not 
     await p1.onDelete('b.md')
     await p2.onDelete('c.md')
   })
+
+  it('lists, reads, commits bytes and reports pushes', async () => {
+    const pushes: Array<{ oldCommitId: string, commitId: string }> = []
+    const p = make()
+    const tracked = new AzureDevOpsProvider({
+      ...(env.ADO_ORG_URL !== undefined ? { organizationUrl: env.ADO_ORG_URL } : { organization: env.ADO_ORG }),
+      project: env.ADO_PROJECT as string,
+      repository: env.ADO_REPO as string,
+      branch: env.ADO_BRANCH as string,
+      rootPath: p.rootPath,
+      auth: env.ADO_PAT !== undefined ? { type: 'pat', token: env.ADO_PAT } : { type: 'bearer', getToken: () => env.ADO_TOKEN as string },
+      onPush: push => { pushes.push(push) }
+    })
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0x80])
+    const before = await tracked.getHead()
+    await tracked.putFile('media/x.png', png)
+    await tracked.onPut('pages/d.md', 'd\n')
+    assert.equal(pushes.length, 2)
+    assert.equal(pushes[0].oldCommitId, before)
+    assert.equal(pushes[1].oldCommitId, pushes[0].commitId)
+    assert.equal(await tracked.getHead(), pushes[1].commitId)
+
+    const files = await tracked.listFiles()
+    assert.deepEqual(files.map(f => f.path).sort(), ['media/x.png', 'pages/d.md'])
+    assert.deepEqual(await tracked.readFile('media/x.png'), png)
+    assert.deepEqual((await tracked.listFiles({ path: 'pages' })).map(f => f.path), ['pages/d.md'])
+    assert.deepEqual(await tracked.listFiles({ commitId: before }), [])
+    assert.equal(await tracked.readFile('pages/none.md'), undefined)
+
+    await tracked.deleteFile('media/x.png')
+    await tracked.deleteFile('pages/d.md')
+  })
 })
+

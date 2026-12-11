@@ -323,3 +323,86 @@ describe('git blob id', () => {
     assert.equal(gitBlobId('hello\n'), 'ce013625030ba8dba906f756967f9e9ca394464a')
   })
 })
+
+describe('reading the branch', () => {
+  const FILES = { '/pages/home.md': '---\ntitle: Inicio\n---\n', '/pages/es/about.md': 'about', '/media/.gitkeep': '', '/README.md': 'readme' }
+
+  it('gives the head commit', async () => {
+    const { fake, provider } = setup(FILES)
+    assert.equal(await provider.getHead(), fake.head().id)
+  })
+
+  it('lists every file, or the files under a path, without folders', async () => {
+    const { provider } = setup(FILES)
+    const all = await provider.listFiles()
+    assert.deepEqual(all.map(f => f.path).sort(), ['README.md', 'media/.gitkeep', 'pages/es/about.md', 'pages/home.md'])
+    assert.equal(all.find(f => f.path === 'README.md')?.objectId, gitBlobId('readme'))
+    assert.deepEqual((await provider.listFiles({ path: 'pages' })).map(f => f.path).sort(), ['pages/es/about.md', 'pages/home.md'])
+    assert.deepEqual(await provider.listFiles({ path: 'missing' }), [])
+  })
+
+  it('lists and reads relative to rootPath', async () => {
+    const { provider } = setup({ '/site/pages/a.md': 'A', '/other.md': 'x' }, { rootPath: 'site' })
+    assert.deepEqual((await provider.listFiles()).map(f => f.path), ['pages/a.md'])
+    assert.equal(Buffer.from(await provider.readFile('pages/a.md') as Uint8Array).toString(), 'A')
+  })
+
+  it('lists an older commit', async () => {
+    const { fake, provider } = setup(FILES)
+    const before = fake.head().id
+    await provider.onPut('pages/new.md', 'new')
+    assert.equal((await provider.listFiles({ commitId: before })).some(f => f.path === 'pages/new.md'), false)
+    assert.equal((await provider.listFiles()).some(f => f.path === 'pages/new.md'), true)
+  })
+
+  it('reads files and blobs, undefined when absent', async () => {
+    const { provider } = setup(FILES)
+    assert.equal(Buffer.from(await provider.readFile('pages/home.md') as Uint8Array).toString(), FILES['/pages/home.md'])
+    assert.equal(await provider.readFile('pages/missing.md'), undefined)
+    await assert.rejects(provider.readBlob('not-an-id'), TypeError)
+  })
+})
+
+describe('binary files and push callback', () => {
+  it('commits bytes unchanged, and skips an identical upload', async () => {
+    const { fake, provider } = setup()
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe])
+    await provider.putFile('media/logo.png', png)
+    assert.deepEqual(new Uint8Array(fake.head().tree.get('/media/logo.png') as Buffer), png)
+    const pushes = fake.pushes().length
+    await provider.putFile('media/logo.png', png.slice())
+    assert.equal(fake.pushes().length, pushes, 'same blob, no commit')
+    assert.deepEqual(await provider.readFile('media/logo.png'), png)
+    await provider.deleteFile('media/logo.png')
+    assert.equal(fake.head().tree.has('/media/logo.png'), false)
+  })
+
+  it('reports each push with the head it replaced', async () => {
+    const seen: unknown[] = []
+    const { fake, provider } = setup({ '/a.md': 'a' }, { onPush: p => { seen.push(p) } })
+    const first = fake.head().id
+    await provider.onPut('a.md', 'b')
+    const second = fake.head().id
+    await provider.onDelete('a.md')
+    assert.deepEqual(seen, [
+      { op: 'update', path: '/a.md', oldCommitId: first, commitId: second },
+      { op: 'delete', path: '/a.md', oldCommitId: second, commitId: fake.head().id }
+    ])
+  })
+
+  it('reports the head the push really replaced after a conflict', async () => {
+    const seen: any[] = []
+    const { fake, provider } = setup({ '/a.md': 'a' }, { onPush: p => { seen.push(p) } })
+    let moved = false
+    fake.beforePush = f => { if (!moved) { moved = true; f.foreignCommit('/other.md', 'x') } }
+    await provider.onPut('a.md', 'b')
+    assert.equal(seen.length, 1)
+    assert.equal(seen[0].oldCommitId, fake.commits.get(fake.head().id)?.parent)
+  })
+
+  it('does not fail the save when onPush throws', async () => {
+    const { fake, provider } = setup({}, { onPush: () => { throw new Error('index down') } })
+    await provider.onPut('a.md', 'a')
+    assert.equal(fake.file('/a.md'), 'a')
+  })
+})
