@@ -225,8 +225,13 @@ provider). Otherwise push a single `delete` change (no `newContent`), with the s
 - **Tests run** (Node 25): 30 unit tests against an in-memory model of the refs, items and pushes
   endpoints (including 409 TF401028, 429/503 with `Retry-After`, 203, network errors), blob ids
   checked against `git hash-object`, and one TinaCMS end-to-end test (`@tinacms/graphql` 4.1.0:
-  update, unchanged save, create, delete through GraphQL mutations, editor as author). The
-  integration test against a real repository exists but has not been run.
+  update, unchanged save, create, delete through GraphQL mutations, editor as author).
+- **Integration test on Azure DevOps Services** (2026-12-11, Entra bearer token of a user account,
+  dedicated branch without policies): 2/2. Checked in the repository afterwards: the attributed
+  commit has the context author and the pushing identity as committer, its message keeps the
+  trailer, the unchanged save produced no commit, the stored bytes (accents, emoji, CRLF) match,
+  and one of the two concurrent saves went through the conflict retry (`attempt: 1`). Note: the
+  commit *list* API returns only the first line of a message; `GET commits/{id}` returns it whole.
 - **Examples**: `examples/tina` (database, Entra token on Azure and on AWS through
   `sts:GetWebIdentityToken` + `ClientAssertionCredential`, backend handler with Entra sign-in).
   They are not compiled in CI; the AWS federation recipe needs a check against a real account.
