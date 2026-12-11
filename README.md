@@ -28,7 +28,7 @@ npm install tinacms-gitprovider-azure-devops
 // tina/database.ts
 import { createDatabase, createLocalDatabase } from '@tinacms/datalayer'
 import { AzureDevOpsProvider } from 'tinacms-gitprovider-azure-devops'
-import { DynamoDBLevel } from 'dynamodb-level' // or any abstract-level v1 database
+import { DynamoDBLevel } from 'dynamodb-level/v1' // or any abstract-level v1 database
 
 export default process.env.TINA_PUBLIC_IS_LOCAL === 'true'
   ? createLocalDatabase()

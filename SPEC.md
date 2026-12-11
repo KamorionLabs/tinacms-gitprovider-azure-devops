@@ -193,7 +193,7 @@ provider). Otherwise push a single `delete` change (no `newContent`), with the s
 - **Media store**: self-hosted TinaCMS stores media through a media store, not the Git provider.
   Options: an S3 media store (exists), or a future Azure Repos media store committing images to the
   content repository so static builds keep local images.
-- **Index**: `dynamodb-level` (sibling project) or any `abstract-level` v1 database.
+- **Index**: `dynamodb-level/v1` (sibling project, `dynamodb-level` >= 0.2.0) or any `abstract-level` v1 database.
 
 ## 10. Roadmap
 

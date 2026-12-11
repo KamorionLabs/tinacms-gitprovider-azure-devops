@@ -1,7 +1,7 @@
 // tina/database.ts — self-hosted TinaCMS with content in Azure Repos and the index in DynamoDB.
 // Any abstract-level v1 database works as databaseAdapter (MongoDB, Upstash Redis, ...).
 import { createDatabase, createLocalDatabase } from '@tinacms/datalayer'
-import { DynamoDBLevel } from 'dynamodb-level'
+import { DynamoDBLevel } from 'dynamodb-level/v1' // TinaCMS needs the abstract-level 1 entry point
 import { AzureDevOpsProvider } from 'tinacms-gitprovider-azure-devops'
 import { getAzureDevOpsToken } from './azure-token'
 
