@@ -72,7 +72,10 @@ jobs:
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
+      # Trusted publishing: npm exchanges the GitHub OIDC token (id-token: write) for a
+      # one-time publish credential and adds provenance. No NPM_TOKEN secret. Needs npm >= 11.5.1.
+      - run: npm install -g npm@^11.5.1
       - run: npm ci
-      - run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Check that the tag matches package.json
+        run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      - run: npm publish --access public
