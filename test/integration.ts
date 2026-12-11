@@ -5,7 +5,8 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { AzureDevOpsProvider, FileNotFoundError, withCommitContext } from '../src/index.js'
 
-const env = process.env
+// CI passes unset variables as empty strings: treat them as absent.
+const env = Object.fromEntries(Object.entries(process.env).filter(([k, v]) => k.startsWith('ADO_') && v !== '')) as Record<string, string | undefined>
 const configured = (env.ADO_ORG ?? env.ADO_ORG_URL) !== undefined && env.ADO_PROJECT !== undefined &&
   env.ADO_REPO !== undefined && env.ADO_BRANCH !== undefined && (env.ADO_PAT ?? env.ADO_TOKEN) !== undefined
 

@@ -28,7 +28,7 @@ jobs:
 
   integration:
     # Runs against a real repository when the secrets are configured.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ADO_ORG != ''
     runs-on: ubuntu-latest
     env:
       ADO_ORG: ${{ vars.ADO_ORG }}
